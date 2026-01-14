@@ -131,6 +131,14 @@ export interface RuleResult {
     key_b?: string[]; // Legacy
     optional?: string[]; // Legacy
     ruleIndex?: number; // User reported field
+    expressions?: string[]; // LLM 추천 표현
+}
+
+export interface LogicSuggestion {
+    type: string;
+    logic: string;
+    keywords: string[];
+    expressions?: string[];
 }
 
 export interface AnswerDetail {
@@ -218,5 +226,15 @@ export const gradingService = {
     generateOverallFeedback: async (resultId: number | string): Promise<{ success: boolean; data: { feedback: string } }> => {
         const response = await api.post<{ success: boolean; data: { feedback: string } }>(`/auth/grading-results/${resultId}/feedback/generate`);
         return response.data;
+    },
+
+    getLogicSuggestions: async (sessionId: number | string): Promise<LogicSuggestion[][]> => {
+        const response = await api.get<{ success: boolean; data: { question_id: number; suggestions: LogicSuggestion[] }[] }>(`/auth/grading-sessions/${sessionId}/logic-suggestions`);
+        return response.data.data.map(item => item.suggestions);
+    },
+
+    previewLogicSuggestions: async (payload: { question_text: string; correct_answer: string; keywords?: string[] }): Promise<LogicSuggestion[]> => {
+        const response = await api.post<{ success: boolean; data: LogicSuggestion[] }>(`/auth/grading-sessions/logic-suggestions`, payload);
+        return response.data.data;
     }
 };

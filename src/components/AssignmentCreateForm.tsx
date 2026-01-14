@@ -15,7 +15,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { saveJSON } from '@/utils/localStorageManager';
 import { referenceService, CriteriaOption } from '@/services/referenceService';
 import { profileService, ProfileData } from '@/services/profileService';
-import { gradingService, CreateSessionPayload } from '@/services/gradingService';
+import { gradingService, CreateSessionPayload, LogicSuggestion } from '@/services/gradingService';
 
 interface AssignmentCreateFormProps {
   assignmentId?: string;
@@ -106,6 +106,8 @@ const AssignmentCreateForm = ({ assignmentId, onStudentAnswersUpdate, onProceed,
   const [questionStatus, setQuestionStatus] = useState<Record<string, 'idle' | 'loading' | 'found' | 'not_found' | 'generating' | 'failed'>>({});
   const [manualCorrectAnswers, setManualCorrectAnswers] = useState<Record<string, string>>({});
   const [pollingIntervals, setPollingIntervals] = useState<Record<string, NodeJS.Timeout>>({});
+  const [logicSuggestions, setLogicSuggestions] = useState<Record<string, LogicSuggestion[]>>({});
+  const [logicSuggestLoading, setLogicSuggestLoading] = useState<Record<string, boolean>>({});
 
   // Step 4: Student Review
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
@@ -640,6 +642,55 @@ const AssignmentCreateForm = ({ assignmentId, onStudentAnswersUpdate, onProceed,
     }
   };
 
+  const handleFetchLogicSuggestions = async (qNum: string, questionText: string, correctAnswer?: string, keywords: string[] = []) => {
+    if (!correctAnswer || correctAnswer.trim().length < 3) {
+      toast({ title: "정보 부족", description: "모범 답안을 먼저 입력해주세요.", variant: "destructive" });
+      return;
+    }
+    setLogicSuggestLoading(prev => ({ ...prev, [qNum]: true }));
+    try {
+      const suggestions = await gradingService.previewLogicSuggestions({
+        question_text: questionText,
+        correct_answer: correctAnswer,
+        keywords,
+      });
+      setLogicSuggestions(prev => ({ ...prev, [qNum]: suggestions }));
+      toast({ title: "추천 완료", description: "논리 규칙 후보를 불러왔습니다." });
+    } catch (error) {
+      console.error("Logic suggestion error", error);
+      toast({ title: "오류", description: "논리 추천을 불러오지 못했습니다.", variant: "destructive" });
+    } finally {
+      setLogicSuggestLoading(prev => ({ ...prev, [qNum]: false }));
+    }
+  };
+
+  const applyLogicSuggestion = (qNum: string, suggestion: LogicSuggestion) => {
+    setQuestionConfigs(prev => {
+      const current = prev[qNum] || { keywords: [], rules: [] };
+      const newRule: GradingRule = {
+        rule_type: (Object.keys(RULE_METADATA).includes(suggestion.type) ? suggestion.type : 'keyword_check') as RuleType,
+        logic_operator: suggestion.logic === 'AND' ? 'AND' : 'OR',
+        keywords: suggestion.keywords || [],
+      };
+
+      const exists = current.rules.some(r =>
+        r.rule_type === newRule.rule_type &&
+        r.logic_operator === newRule.logic_operator &&
+        JSON.stringify([...(r.keywords || [])].sort()) === JSON.stringify([...(newRule.keywords || [])].sort())
+      );
+
+      if (exists) return prev;
+
+      return {
+        ...prev,
+        [qNum]: {
+          ...current,
+          rules: [...current.rules, newRule],
+        }
+      };
+    });
+  };
+
 
   // RENDER STEPS
   const renderStep1 = () => (
@@ -886,12 +937,60 @@ const AssignmentCreateForm = ({ assignmentId, onStudentAnswersUpdate, onProceed,
                         <Label className="text-base font-bold text-gray-900">Logic Rules *</Label>
                         <p className="text-sm text-gray-500">정답을 판별하는 상세 논리 구조를 설정합니다</p>
                       </div>
-                      <Button onClick={() => addGradingRule(qNum)} className="bg-green-600 hover:bg-green-700 text-white">
-                        <Plus className="w-4 h-4 mr-2" /> Add Rule
-                      </Button>
+                      <div className="flex gap-2">
+                        <Button
+                          variant="outline"
+                          onClick={() => handleFetchLogicSuggestions(
+                            qNum,
+                            q.question_text,
+                            manualCorrectAnswers[qNum] || q.correct_answer,
+                            config.keywords || []
+                          )}
+                          disabled={logicSuggestLoading[qNum]}
+                        >
+                          {logicSuggestLoading[qNum] ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Scan className="w-4 h-4 mr-2" />}
+                          논리 추천
+                        </Button>
+                        <Button onClick={() => addGradingRule(qNum)} className="bg-green-600 hover:bg-green-700 text-white">
+                          <Plus className="w-4 h-4 mr-2" /> Add Rule
+                        </Button>
+                      </div>
                     </div>
 
                     <div className="space-y-3">
+                      {logicSuggestions[qNum]?.length > 0 && (
+                        <div className="bg-blue-50 border border-blue-100 rounded-lg p-3 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <p className="text-sm font-semibold text-blue-800">LLM 추천 규칙</p>
+                            <Badge variant="outline">{logicSuggestions[qNum].length}개</Badge>
+                          </div>
+                          <div className="space-y-2">
+                            {logicSuggestions[qNum].map((sugg, sIdx) => (
+                              <div key={sIdx} className="bg-white border border-blue-100 rounded-md p-3 flex flex-col gap-2">
+                                <div className="flex items-center justify-between text-sm">
+                                  <span className="font-medium">{sugg.type} / {sugg.logic}</span>
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    onClick={() => applyLogicSuggestion(qNum, sugg)}
+                                  >
+                                    적용
+                                  </Button>
+                                </div>
+                                <div className="flex flex-wrap gap-1">
+                                  {(sugg.keywords || []).map((kw, i) => (
+                                    <Badge key={i} variant="secondary">{kw}</Badge>
+                                  ))}
+                                </div>
+                                {sugg.expressions && sugg.expressions.length > 0 && (
+                                  <p className="text-xs text-gray-600">표현 예시: {sugg.expressions.join(', ')}</p>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
                       {config.rules.length === 0 && (
                         <div className="text-center py-8 bg-gray-50 rounded-lg border border-dashed border-gray-200">
                           <p className="text-gray-400 text-sm">설정된 채점 규칙이 없습니다</p>
